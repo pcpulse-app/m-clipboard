@@ -1,0 +1,686 @@
+package com.mdibrahim.mclipboard;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+import javax.net.ssl.HttpsURLConnection;
+
+public class MainActivity extends Activity {
+    static final int CLIP_PORT = 47831;
+    static final int DISC_PORT = 47832;
+    static final String MAGIC = "mclip1";
+    static final String VERSION = "1.0.0";
+    static final int MAX_HISTORY = 100;
+    static final int MAX_CLIP = 512 * 1024;
+    static final int RED = Color.rgb(230, 57, 70);
+    static final int BG = Color.BLACK;
+    static final int CARD = Color.rgb(20, 20, 20);
+    static final int DIM = Color.rgb(154, 154, 154);
+    static final int GREEN = Color.rgb(57, 211, 83);
+
+    SharedPreferences prefs;
+    String deviceId, deviceName;
+    final JSONObject trusted = new JSONObject();        // id -> name
+    final JSONArray history = new JSONArray();          // {id,text,from,ts}
+    final Map<String, Peer> peers = new LinkedHashMap<>(); // id -> Peer
+    final Handler ui = new Handler(Looper.getMainLooper());
+
+    LinearLayout devicesBox, historyBox;
+    EditText sendBox;
+    volatile boolean running = true;
+
+    static class Peer {
+        String id, name, kind, addr;
+        int port;
+        long lastSeen;
+        boolean trusted;
+    }
+
+    // ---------------- lifecycle ----------------
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("mclip", MODE_PRIVATE);
+        deviceId = prefs.getString("id", null);
+        if (deviceId == null) {
+            deviceId = "phone-" + System.nanoTime();
+            prefs.edit().putString("id", deviceId).apply();
+        }
+        deviceName = prefs.getString("name", android.os.Build.MODEL);
+        try {
+            String t = prefs.getString("trusted", "{}");
+            JSONObject o = new JSONObject(t);
+            for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String k = it.next();
+                trusted.put(k, o.getString(k));
+            }
+            JSONArray h = new JSONArray(prefs.getString("history", "[]"));
+            for (int i = 0; i < h.length() && i < MAX_HISTORY; i++) history.put(h.getJSONObject(i));
+        } catch (Exception ignored) {}
+
+        buildUI();
+        startNet();
+    }
+
+    @Override
+    protected void onDestroy() {
+        running = false;
+        super.onDestroy();
+    }
+
+    // ---------------- UI ----------------
+
+    GradientDrawable cardBg() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(CARD);
+        g.setCornerRadius(dp(12));
+        g.setStroke(dp(1), Color.rgb(38, 38, 38));
+        return g;
+    }
+
+    int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    Button actionButton(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(Color.WHITE);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(RED);
+        g.setCornerRadius(dp(10));
+        b.setBackground(g);
+        return b;
+    }
+
+    Button ghostButton(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(DIM);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.TRANSPARENT);
+        g.setCornerRadius(dp(10));
+        g.setStroke(dp(1), Color.rgb(60, 60, 60));
+        b.setBackground(g);
+        return b;
+    }
+
+    void buildUI() {
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+
+        // header
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(14), dp(16), dp(14));
+        TextView title = new TextView(this);
+        title.setText("M Clipboard");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button upd = ghostButton("تحديث");
+        upd.setOnClickListener(v -> checkUpdate());
+        header.addView(upd);
+        root.addView(header);
+
+        View sep = new View(this);
+        sep.setBackgroundColor(Color.rgb(38, 38, 38));
+        root.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(12), dp(16), dp(24));
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        // send card
+        LinearLayout sendCard = new LinearLayout(this);
+        sendCard.setOrientation(LinearLayout.VERTICAL);
+        sendCard.setBackground(cardBg());
+        sendCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        body.addView(sendCard, margins(0, 0, 0, dp(12)));
+
+        sendBox = new EditText(this);
+        sendBox.setHint("اكتب أو الصق هنا...");
+        sendBox.setHintTextColor(DIM);
+        sendBox.setTextColor(Color.WHITE);
+        sendBox.setBackgroundColor(Color.TRANSPARENT);
+        sendBox.setMinLines(2);
+        sendBox.setGravity(Gravity.TOP | Gravity.START);
+        sendCard.addView(sendBox);
+
+        LinearLayout sendRow = new LinearLayout(this);
+        sendRow.setOrientation(LinearLayout.HORIZONTAL);
+        sendRow.setGravity(Gravity.END);
+        Button paste = ghostButton("الصق");
+        paste.setOnClickListener(v -> pasteIntoBox());
+        Button send = actionButton("إرسال للأجهزة");
+        send.setOnClickListener(v -> sendFromBox());
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp1.setMargins(dp(8), dp(8), 0, 0);
+        sendRow.addView(paste, lp1);
+        sendRow.addView(send, lp1);
+        sendCard.addView(sendRow);
+
+        // devices
+        TextView devLabel = sectionLabel("الأجهزة على الشبكة");
+        body.addView(devLabel);
+        devicesBox = new LinearLayout(this);
+        devicesBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(devicesBox, margins(0, 0, 0, dp(12)));
+
+        TextView hint = new TextView(this);
+        hint.setText("الأجهزة بتتعرف على بعض أوتوماتيك على نفس الواي فاي. جهاز جديد لازم تدوس «وثّق» أول مرة.");
+        hint.setTextColor(DIM);
+        hint.setTextSize(12);
+        hint.setPadding(0, 0, 0, dp(8));
+        body.addView(hint, margins(0, 0, 0, dp(12)));
+
+        // history
+        LinearLayout histHead = new LinearLayout(this);
+        histHead.setOrientation(LinearLayout.HORIZONTAL);
+        histHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView histLabel = sectionLabel("السجل");
+        histHead.addView(histLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button clear = ghostButton("مسح");
+        clear.setOnClickListener(v -> {
+            synchronized (history) { while (history.length() > 0) history.remove(0); }
+            saveAll();
+            refreshUI();
+        });
+        histHead.addView(clear);
+        body.addView(histHead);
+
+        historyBox = new LinearLayout(this);
+        historyBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(historyBox);
+
+        TextView credit = new TextView(this);
+        credit.setText("Developed by Mohamed Ibrahim © 2026 — All rights reserved");
+        credit.setTextColor(DIM);
+        credit.setTextSize(11);
+        credit.setGravity(Gravity.CENTER);
+        credit.setPadding(0, dp(24), 0, 0);
+        body.addView(credit);
+
+        setContentView(root);
+        refreshUI();
+    }
+
+    TextView sectionLabel(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(15);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(4), 0, dp(8));
+        return t;
+    }
+
+    LinearLayout.LayoutParams margins(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(l, t, r, b);
+        return p;
+    }
+
+    void refreshUI() {
+        // devices
+        devicesBox.removeAllViews();
+        synchronized (peers) {
+            if (peers.isEmpty()) {
+                TextView e = new TextView(this);
+                e.setText("مفيش أجهزة تانية ظاهرة دلوقتي");
+                e.setTextColor(DIM);
+                e.setGravity(Gravity.CENTER);
+                e.setPadding(0, dp(14), 0, dp(14));
+                devicesBox.addView(e);
+            }
+            for (Peer p : peers.values()) {
+                boolean online = System.currentTimeMillis() - p.lastSeen < 25000;
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setBackground(cardBg());
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                View dot = new View(this);
+                GradientDrawable dg = new GradientDrawable();
+                dg.setShape(GradientDrawable.OVAL);
+                dg.setColor(online ? GREEN : Color.rgb(85, 85, 85));
+                dot.setBackground(dg);
+                LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(9), dp(9));
+                dl.setMargins(0, 0, dp(10), 0);
+                card.addView(dot, dl);
+                LinearLayout info = new LinearLayout(this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                TextView nm = new TextView(this);
+                nm.setText(p.name == null || p.name.isEmpty() ? "جهاز" : p.name);
+                nm.setTextColor(Color.WHITE);
+                nm.setTextSize(15);
+                info.addView(nm);
+                TextView kd = new TextView(this);
+                kd.setText(("phone".equals(p.kind) ? "موبايل" : "كمبيوتر") + " · " + (online ? "متصل" : "غير متصل"));
+                kd.setTextColor(DIM);
+                kd.setTextSize(11);
+                info.addView(kd);
+                card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                if (p.trusted) {
+                    TextView badge = new TextView(this);
+                    badge.setText("موثوق");
+                    badge.setTextColor(GREEN);
+                    badge.setTextSize(12);
+                    card.addView(badge);
+                } else {
+                    Button tr = actionButton("وثّق");
+                    tr.setOnClickListener(v -> trustPeer(p.id));
+                    card.addView(tr);
+                }
+                LinearLayout.LayoutParams cp = margins(0, 0, 0, dp(8));
+                devicesBox.addView(card, cp);
+            }
+        }
+
+        // history
+        historyBox.removeAllViews();
+        synchronized (history) {
+            if (history.length() == 0) {
+                TextView e = new TextView(this);
+                e.setText("لسه مفيش حاجة");
+                e.setTextColor(DIM);
+                e.setGravity(Gravity.CENTER);
+                e.setPadding(0, dp(14), 0, dp(14));
+                historyBox.addView(e);
+            }
+            for (int i = 0; i < history.length(); i++) {
+                try {
+                    JSONObject c = history.getJSONObject(i);
+                    LinearLayout card = new LinearLayout(this);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setBackground(cardBg());
+                    card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    TextView txt = new TextView(this);
+                    String t = c.getString("text");
+                    if (t.length() > 300) t = t.substring(0, 300) + "…";
+                    txt.setText(t);
+                    txt.setTextColor(Color.WHITE);
+                    txt.setTextSize(14);
+                    txt.setMaxLines(5);
+                    card.addView(txt);
+                    TextView meta = new TextView(this);
+                    meta.setText("من: " + c.getString("from") + " · " + fmt(c.getLong("ts")));
+                    meta.setTextColor(DIM);
+                    meta.setTextSize(11);
+                    meta.setPadding(0, dp(6), 0, 0);
+                    card.addView(meta);
+                    final String full = c.getString("text");
+                    card.setOnClickListener(v -> {
+                        setClipboard(full);
+                        toast("اتنسخ ✅");
+                    });
+                    historyBox.addView(card, margins(0, 0, 0, dp(8)));
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    String fmt(long ts) {
+        return new SimpleDateFormat("hh:mm a", Locale.getDefault()).format(new Date(ts));
+    }
+
+    void toast(String s) {
+        ui.post(() -> Toast.makeText(this, s, Toast.LENGTH_SHORT).show());
+    }
+
+    // ---------------- clipboard ----------------
+
+    void setClipboard(String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("mclip", text));
+    }
+
+    void pasteIntoBox() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+            CharSequence t = cm.getPrimaryClip().getItemAt(0).getText();
+            if (t != null) sendBox.setText(t);
+        }
+    }
+
+    void sendFromBox() {
+        String t = sendBox.getText().toString();
+        if (t.isEmpty()) return;
+        sendBox.setText("");
+        addHistory(t, deviceName);
+        setClipboard(t);
+        broadcast(t);
+        refreshUI();
+        toast("اتبعت ✅");
+    }
+
+    // ---------------- storage ----------------
+
+    void saveAll() {
+        try {
+            prefs.edit()
+                    .putString("name", deviceName)
+                    .putString("trusted", trusted.toString())
+                    .putString("history", history.toString())
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    void addHistory(String text, String from) {
+        try {
+            JSONObject c = new JSONObject();
+            c.put("id", System.nanoTime() + "");
+            c.put("text", text);
+            c.put("from", from);
+            c.put("ts", System.currentTimeMillis());
+            synchronized (history) {
+                JSONArray n = new JSONArray();
+                n.put(c);
+                for (int i = 0; i < history.length() && i < MAX_HISTORY - 1; i++) n.put(history.get(i));
+                while (history.length() > 0) history.remove(0);
+                for (int i = 0; i < n.length(); i++) history.put(n.get(i));
+            }
+            saveAll();
+        } catch (Exception ignored) {}
+    }
+
+    void trustPeer(String id) {
+        try {
+            Peer p;
+            synchronized (peers) { p = peers.get(id); }
+            trusted.put(id, p != null ? p.name : "جهاز");
+            if (p != null) p.trusted = true;
+            saveAll();
+            refreshUI();
+        } catch (Exception ignored) {}
+    }
+
+    // ---------------- networking ----------------
+
+    void startNet() {
+        new Thread(this::announceLoop, "announce").start();
+        new Thread(this::discoverLoop, "discover").start();
+        new Thread(this::serverLoop, "server").start();
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                refreshUI();
+                ui.postDelayed(this, 5000);
+            }
+        }, 5000);
+    }
+
+    void announceLoop() {
+        while (running) {
+            DatagramSocket s = null;
+            try {
+                s = new DatagramSocket();
+                s.setBroadcast(true);
+                JSONObject m = new JSONObject();
+                m.put("magic", MAGIC);
+                m.put("id", deviceId);
+                m.put("name", deviceName);
+                m.put("kind", "phone");
+                m.put("port", CLIP_PORT);
+                byte[] b = m.toString().getBytes(StandardCharsets.UTF_8);
+                DatagramPacket pkt = new DatagramPacket(b, b.length, InetAddress.getByName("255.255.255.255"), DISC_PORT);
+                s.send(pkt);
+            } catch (Exception ignored) {
+            } finally {
+                if (s != null) s.close();
+            }
+            try { Thread.sleep(4000); } catch (InterruptedException ignored) {}
+        }
+    }
+
+    void discoverLoop() {
+        DatagramSocket s = null;
+        try {
+            s = new DatagramSocket(null);
+            s.setReuseAddress(true);
+            s.bind(new InetSocketAddress(DISC_PORT));
+            byte[] buf = new byte[4096];
+            while (running) {
+                try {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    s.receive(pkt);
+                    JSONObject m = new JSONObject(new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8));
+                    if (!MAGIC.equals(m.optString("magic"))) continue;
+                    String id = m.optString("id");
+                    if (id.isEmpty() || id.equals(deviceId)) continue;
+                    Peer p;
+                    synchronized (peers) {
+                        p = peers.get(id);
+                        if (p == null) {
+                            p = new Peer();
+                            p.id = id;
+                            peers.put(id, p);
+                        }
+                        p.name = m.optString("name");
+                        p.kind = m.optString("kind");
+                        p.addr = pkt.getAddress().getHostAddress();
+                        p.port = m.optInt("port", CLIP_PORT);
+                        p.lastSeen = System.currentTimeMillis();
+                        p.trusted = trusted.has(id);
+                    }
+                    final boolean isNew = p.lastSeen - System.currentTimeMillis() < 100;
+                    if (isNew) ui.post(this::refreshUI);
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (s != null) s.close();
+        }
+    }
+
+    void serverLoop() {
+        ServerSocket ss = null;
+        try {
+            ss = new ServerSocket(CLIP_PORT);
+            while (running) {
+                try {
+                    Socket c = ss.accept();
+                    new Thread(() -> handleConn(c)).start();
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            ui.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("مشكلة")
+                    .setMessage("مش قادر يفتح بورت المزامنة. جرّب تقفل وتفتح التطبيق.")
+                    .setPositiveButton("تمام", null).show());
+        } finally {
+            if (ss != null) try { ss.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    void handleConn(Socket c) {
+        try {
+            c.setSoTimeout(8000);
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            int matched = 0;
+            int b;
+            int total = 0;
+            while ((b = in.read()) != -1) {
+                head.write(b);
+                total++;
+                if (total > 16384) { c.close(); return; }
+                if ((matched == 0 || matched == 2) && b == '\r') matched++;
+                else if ((matched == 1 || matched == 3) && b == '\n') matched++;
+                else matched = b == '\r' ? 1 : 0;
+                if (matched == 4) break;
+            }
+            String headers = head.toString("ISO-8859-1");
+            int len = 0;
+            for (String line : headers.split("\r\n")) {
+                if (line.toLowerCase(Locale.US).startsWith("content-length:")) {
+                    len = Integer.parseInt(line.substring(15).trim());
+                }
+            }
+            if (!headers.startsWith("POST /clip") || len <= 0 || len > MAX_CLIP + 8192) {
+                respond(c, 400);
+                return;
+            }
+            byte[] body = new byte[len];
+            int read = 0;
+            while (read < len) {
+                int r = in.read(body, read, len - read);
+                if (r == -1) break;
+                read += r;
+            }
+            JSONObject m = new JSONObject(new String(body, 0, read, StandardCharsets.UTF_8));
+            if (!MAGIC.equals(m.optString("magic"))) { respond(c, 400); return; }
+            String sender = m.optString("id");
+            String text = m.optString("text");
+            if (sender.isEmpty() || text.isEmpty()) { respond(c, 400); return; }
+            if (!trusted.has(sender)) {
+                respond(c, 403);
+                return;
+            }
+            if (text.length() > MAX_CLIP) { respond(c, 413); return; }
+            String from = trusted.optString(sender, "جهاز");
+            setClipboard(text);
+            addHistory(text, from);
+            ui.post(() -> {
+                refreshUI();
+                toast("وصلك نص من " + from + " 📋");
+            });
+            respond(c, 200);
+        } catch (Exception e) {
+            try { respond(c, 400); } catch (Exception ignored) {}
+        }
+    }
+
+    void respond(Socket c, int code) throws Exception {
+        String msg = code == 200 ? "OK" : "ERR";
+        String r = "HTTP/1.1 " + code + " " + msg + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        OutputStream o = c.getOutputStream();
+        o.write(r.getBytes(StandardCharsets.ISO_8859_1));
+        o.flush();
+        c.close();
+    }
+
+    void broadcast(String text) {
+        new Thread(() -> {
+            java.util.List<Peer> targets = new java.util.ArrayList<>();
+            synchronized (peers) {
+                for (Peer p : peers.values()) {
+                    if (p.trusted && System.currentTimeMillis() - p.lastSeen < 25000) targets.add(p);
+                }
+            }
+            for (Peer p : targets) {
+                try {
+                    JSONObject m = new JSONObject();
+                    m.put("magic", MAGIC);
+                    m.put("id", deviceId);
+                    m.put("clip", System.nanoTime() + "");
+                    m.put("text", text);
+                    m.put("ts", System.currentTimeMillis());
+                    byte[] b = m.toString().getBytes(StandardCharsets.UTF_8);
+                    Socket s = new Socket();
+                    s.connect(new InetSocketAddress(p.addr, p.port), 4000);
+                    OutputStream o = s.getOutputStream();
+                    String h = "POST /clip HTTP/1.1\r\nHost: " + p.addr + "\r\nContent-Type: application/json\r\nContent-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
+                    o.write(h.getBytes(StandardCharsets.ISO_8859_1));
+                    o.write(b);
+                    o.flush();
+                    InputStream in = s.getInputStream();
+                    while (in.read() != -1) { /* drain */ }
+                    s.close();
+                } catch (Exception ignored) {}
+            }
+        }, "send").start();
+    }
+
+    // ---------------- update check ----------------
+
+    void checkUpdate() {
+        ProgressBar pb = new ProgressBar(this);
+        AlertDialog d = new AlertDialog.Builder(this).setView(pb).setCancelable(true).create();
+        d.show();
+        new Thread(() -> {
+            String latest = null, url = null;
+            try {
+                HttpsURLConnection c = (HttpsURLConnection) new URL("https://api.github.com/repos/pcpulse-app/m-clipboard/releases/latest").openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                c.setRequestProperty("User-Agent", "mclipboard");
+                if (c.getResponseCode() == 200) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    InputStream in = c.getInputStream();
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) != -1) bos.write(buf, 0, r);
+                    JSONObject j = new JSONObject(bos.toString("UTF-8"));
+                    latest = j.optString("tag_name").replace("v", "");
+                    url = j.optString("html_url");
+                }
+            } catch (Exception ignored) {}
+            final String fLatest = latest, fUrl = url;
+            ui.post(() -> {
+                d.dismiss();
+                if (fLatest == null) {
+                    new AlertDialog.Builder(this).setMessage("مش قادر يوصل للإنترنت دلوقتي. (المزامنة نفسها مالهاش دعوة بالنت)").setPositiveButton("تمام", null).show();
+                } else if (!fLatest.equals(VERSION)) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("في تحديث جديد v" + fLatest)
+                            .setMessage("عاوز تحمّله؟")
+                            .setPositiveButton("حمّل", (x, y) -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fUrl))))
+                            .setNegativeButton("لأ", null).show();
+                } else {
+                    new AlertDialog.Builder(this).setMessage("أنت على آخر نسخة ✅").setPositiveButton("تمام", null).show();
+                }
+            });
+        }, "update").start();
+    }
+}
