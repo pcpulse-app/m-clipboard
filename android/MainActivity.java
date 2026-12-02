@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.4.0";
+    static final String VERSION = "1.4.1";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
@@ -260,6 +260,7 @@ public class MainActivity extends Activity {
         credit.setPadding(0, dp(24), 0, 0);
         body.addView(credit);
 
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         setContentView(root);
         refreshUI();
     }
@@ -352,6 +353,7 @@ public class MainActivity extends Activity {
                     badge.setText("Trusted");
                     badge.setTextColor(GREEN);
                     badge.setTextSize(12);
+                    badge.setSingleLine(true);
                     card.addView(badge);
                 } else {
                     Button tr = actionButton("Trust");
