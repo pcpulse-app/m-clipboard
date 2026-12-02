@@ -4,16 +4,13 @@ package main
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,32 +21,29 @@ import (
 )
 
 const (
-	Version      = "1.0.0"
+	Version      = "1.2.0"
 	ClipPort     = 47831
 	DiscPort     = 47832
-	UIPort       = 47830
+	IPCPort      = 47830
 	Magic        = "mclip1"
 	UpdateRepo   = "pcpulse-app/m-clipboard"
 	MaxHistory   = 100
 	MaxClipBytes = 512 * 1024
 )
 
-//go:embed icon.png
-var iconPNG []byte
-
 // ---------- config ----------
 
 type Config struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
-	Trusted map[string]string `json:"trusted"` // peer id -> name
+	Trusted map[string]string `json:"trusted"`
 	History []Clip            `json:"history"`
 }
 
 type Clip struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
-	From string `json:"from"` // sender device name
+	From string `json:"from"`
 	TS   int64  `json:"ts"`
 }
 
@@ -70,9 +64,11 @@ var (
 	peers   = map[string]*Peer{}
 	mu      sync.Mutex
 
-	// suppress echo of clips we set ourselves
 	lastSetText string
 	lastSetAt   time.Time
+
+	quitAll = false
+	showCh  = make(chan bool, 4)
 )
 
 func configDir() string {
@@ -155,7 +151,6 @@ func clipboardSeq() uint32 {
 }
 
 func getClipboardText() string {
-	var out string
 	for i := 0; i < 5; i++ {
 		r, _, _ := pOpenClipboard.Call(0)
 		if r != 0 {
@@ -190,8 +185,7 @@ func getClipboardText() string {
 		}
 		buf[i] = c
 	}
-	out = windows.UTF16ToString(buf)
-	return out
+	return windows.UTF16ToString(buf)
 }
 
 func setClipboardText(s string) bool {
@@ -232,10 +226,10 @@ func singleInstance() bool {
 	name, _ := windows.UTF16PtrFromString("Global\\MClipboardMutex")
 	r, _, _ := pCreateMutex.Call(0, 0, uintptr(unsafe.Pointer(name)))
 	if r == 0 {
-		return true // couldn't check; let it run
+		return true
 	}
 	err, _, _ := pGetLastError.Call()
-	return err != 183 // ERROR_ALREADY_EXISTS
+	return err != 183
 }
 
 // ---------- discovery ----------
@@ -248,7 +242,7 @@ func announceLoop() {
 		return
 	}
 	defer conn.Close()
-	for {
+	for !quitAll {
 		mu.Lock()
 		msg := map[string]any{"magic": Magic, "id": cfg.ID, "name": cfg.Name, "kind": "pc", "port": ClipPort}
 		mu.Unlock()
@@ -308,7 +302,7 @@ func listenDiscovery() {
 }
 
 func pruneLoop() {
-	for {
+	for !quitAll {
 		time.Sleep(10 * time.Second)
 		mu.Lock()
 		for _, p := range peers {
@@ -364,7 +358,7 @@ func broadcastClip(text string) {
 
 func clipPollLoop() {
 	last := clipboardSeq()
-	for {
+	for !quitAll {
 		time.Sleep(700 * time.Millisecond)
 		seq := clipboardSeq()
 		if seq == last {
@@ -375,7 +369,6 @@ func clipPollLoop() {
 		if txt == "" || len(txt) > MaxClipBytes {
 			continue
 		}
-		// echo suppression
 		if time.Since(lastSetAt) < 3*time.Second && txt == lastSetText {
 			continue
 		}
@@ -433,21 +426,41 @@ func clipHandler(w http.ResponseWriter, r *http.Request) {
 
 // ---------- update check ----------
 
-func latestRelease() (tag, url string) {
-	cli := &http.Client{Timeout: 8 * time.Second}
-	resp, err := cli.Get("https://api.github.com/repos/" + UpdateRepo + "/releases/latest")
-	if err != nil {
-		return "", ""
-	}
-	defer resp.Body.Close()
-	var d struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&d) != nil {
-		return "", ""
-	}
-	return strings.TrimPrefix(d.TagName, "v"), d.HTMLURL
+var updateState struct {
+	sync.Mutex
+	Checking bool
+	Latest   string
+	URL      string
+	Done     bool
+}
+
+func checkUpdateAsync() {
+	updateState.Lock()
+	updateState.Checking = true
+	updateState.Done = false
+	updateState.Unlock()
+	go func() {
+		tag, url := "", ""
+		cli := &http.Client{Timeout: 8 * time.Second}
+		resp, err := cli.Get("https://api.github.com/repos/" + UpdateRepo + "/releases/latest")
+		if err == nil {
+			defer resp.Body.Close()
+			var d struct {
+				TagName string `json:"tag_name"`
+				HTMLURL string `json:"html_url"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&d) == nil {
+				tag = strings.TrimPrefix(d.TagName, "v")
+				url = d.HTMLURL
+			}
+		}
+		updateState.Lock()
+		updateState.Checking = false
+		updateState.Latest = tag
+		updateState.URL = url
+		updateState.Done = true
+		updateState.Unlock()
+	}()
 }
 
 // ---------- autostart ----------
@@ -476,162 +489,36 @@ func autostartSet(on bool) {
 	}
 }
 
-// ---------- web UI ----------
+// ---------- IPC (reopen window) ----------
 
-func apiState(w http.ResponseWriter, r *http.Request) {
-	mu.Lock()
-	ps := make([]*Peer, 0, len(peers))
-	for _, p := range peers {
-		ps = append(ps, p)
+func ipcListener() {
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", IPCPort))
+	if err != nil {
+		logf("ipc listen: %v", err)
+		return
 	}
-	sort.Slice(ps, func(i, j int) bool { return ps[i].Name < ps[j].Name })
-	h := make([]Clip, len(cfg.History))
-	copy(h, cfg.History)
-	name := cfg.Name
-	mu.Unlock()
-	out := map[string]any{
-		"version":   Version,
-		"name":      name,
-		"peers":     ps,
-		"history":   h,
-		"autostart": autostartGet(),
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(out)
-}
-
-func apiPost(w http.ResponseWriter, r *http.Request, fn func(map[string]any) (int, any)) {
-	b, _ := io.ReadAll(io.LimitReader(r.Body, MaxClipBytes+4096))
-	var m map[string]any
-	json.Unmarshal(b, &m)
-	code, out := fn(m)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(out)
-}
-
-func uiMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte(pageHTML))
-	})
-	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		w.Write(iconPNG)
-	})
-	mux.HandleFunc("/api/state", apiState)
-	mux.HandleFunc("/api/trust", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			id, _ := m["id"].(string)
-			mu.Lock()
-			name := ""
-			if p := peers[id]; p != nil {
-				name = p.Name
-				p.Trusted = true
-			}
-			if name == "" {
-				name = "جهاز"
-			}
-			cfg.Trusted[id] = name
-			mu.Unlock()
-			saveConfig()
-			return 200, map[string]any{"ok": true}
-		})
-	})
-	mux.HandleFunc("/api/untrust", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			id, _ := m["id"].(string)
-			mu.Lock()
-			delete(cfg.Trusted, id)
-			if p := peers[id]; p != nil {
-				p.Trusted = false
-			}
-			mu.Unlock()
-			saveConfig()
-			return 200, map[string]any{"ok": true}
-		})
-	})
-	mux.HandleFunc("/api/copy", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			t, _ := m["text"].(string)
-			lastSetText = t
-			lastSetAt = time.Now()
-			ok := setClipboardText(t)
-			return 200, map[string]any{"ok": ok}
-		})
-	})
-	mux.HandleFunc("/api/send", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			t, _ := m["text"].(string)
-			if t == "" {
-				return 400, map[string]any{"ok": false}
-			}
-			lastSetText = t
-			lastSetAt = time.Now()
-			setClipboardText(t)
-			broadcastClip(t)
-			return 200, map[string]any{"ok": true}
-		})
-	})
-	mux.HandleFunc("/api/name", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			n, _ := m["name"].(string)
-			n = strings.TrimSpace(n)
-			if n != "" {
-				mu.Lock()
-				cfg.Name = n
-				mu.Unlock()
-				saveConfig()
-			}
-			return 200, map[string]any{"ok": true}
-		})
-	})
-	mux.HandleFunc("/api/autostart", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			on, _ := m["on"].(bool)
-			autostartSet(on)
-			return 200, map[string]any{"ok": true}
-		})
-	})
-	mux.HandleFunc("/api/clear", func(w http.ResponseWriter, r *http.Request) {
-		apiPost(w, r, func(m map[string]any) (int, any) {
-			mu.Lock()
-			cfg.History = []Clip{}
-			mu.Unlock()
-			saveConfig()
-			return 200, map[string]any{"ok": true}
-		})
-	})
-	mux.HandleFunc("/api/update", func(w http.ResponseWriter, r *http.Request) {
-		tag, url := latestRelease()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"latest": tag, "url": url, "current": Version})
-	})
-	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("bye"))
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			os.Exit(0)
-		}()
-	})
-	return mux
+		c.Close()
+		select {
+		case showCh <- true:
+		default:
+		}
+	}
 }
 
-//go:embed page.html
-var pageHTML string
-
-func openBrowser(url string) {
-	exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
-}
+// ---------- main ----------
 
 func main() {
 	if !singleInstance() {
-		openBrowser(fmt.Sprintf("http://127.0.0.1:%d/", UIPort))
+		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", IPCPort), 800*time.Millisecond)
+		if err == nil {
+			conn.Write([]byte("SHOW\n"))
+			conn.Close()
+		}
 		return
 	}
 	loadConfig()
@@ -641,18 +528,12 @@ func main() {
 	go listenDiscovery()
 	go pruneLoop()
 	go clipPollLoop()
+	go ipcListener()
 
-	lan := &http.Server{Addr: fmt.Sprintf(":%d", ClipPort)}
 	lmux := http.NewServeMux()
 	lmux.HandleFunc("/clip", clipHandler)
+	lan := &http.Server{Addr: fmt.Sprintf(":%d", ClipPort), Handler: lmux}
 	go lan.ListenAndServe()
 
-	ui := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", UIPort), Handler: uiMux()}
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		openBrowser(fmt.Sprintf("http://127.0.0.1:%d/", UIPort))
-	}()
-	if err := ui.ListenAndServe(); err != nil {
-		logf("ui server: %v", err)
-	}
+	runUI() // blocks; keeps process alive headless when the window is closed
 }
