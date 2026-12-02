@@ -15,6 +15,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/font/gofont"
 	"gioui.org/font/opentype"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -74,10 +75,59 @@ func strokePts(ops *op.Ops, w float32, c color.NRGBA, pts ...f32.Point) {
 	st.Pop()
 }
 
+var btnAnim = map[*widget.Clickable]float32{}
+
+func animColor(gtx layout.Context, b *widget.Clickable) color.NRGBA {
+	var target float32
+	if b.Hovered() {
+		target = 1
+	}
+	if b.Pressed() {
+		target = 2
+	}
+	a := btnAnim[b]
+	a += (target - a) * 0.3
+	if math.Abs(float64(target-a)) > 0.01 {
+		gtx.Execute(op.InvalidateCmd{})
+	} else {
+		a = target
+	}
+	btnAnim[b] = a
+	base := colRed
+	hov := color.NRGBA{248, 92, 103, 255}
+	press := color.NRGBA{180, 36, 48, 255}
+	if a <= 1 {
+		return lerp(base, hov, a)
+	}
+	return lerp(hov, press, a-1)
+}
+
+func pillBtn(gtx layout.Context, th *material.Theme, b *widget.Clickable, label string) layout.Dimensions {
+	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		pointer.CursorPointer.Add(gtx.Ops)
+		m := op.Record(gtx.Ops)
+		dims := layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			l := material.Body1(th, label)
+			l.Color = color.NRGBA{255, 255, 255, 255}
+			return l.Layout(gtx)
+		})
+		call := m.Stop()
+		rr := clip.UniformRRect(image.Rect(0, 0, dims.Size.X, dims.Size.Y), dims.Size.Y/2).Push(gtx.Ops)
+		paint.Fill(gtx.Ops, animColor(gtx, b))
+		rr.Pop()
+		call.Add(gtx.Ops)
+		return dims
+	})
+}
+
 func iconBtn(gtx layout.Context, b *widget.Clickable, bg color.NRGBA, draw func(size float32)) layout.Dimensions {
 	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		pointer.CursorPointer.Add(gtx.Ops)
+		if bg.A == 0 {
+			bg = animColor(gtx, b)
+		}
 		size := gtx.Dp(36)
-		rr := clip.UniformRRect(image.Rect(0, 0, size, size), gtx.Dp(8)).Push(gtx.Ops)
+		rr := clip.UniformRRect(image.Rect(0, 0, size, size), size/2).Push(gtx.Ops)
 		paint.Fill(gtx.Ops, bg)
 		rr.Pop()
 		draw(float32(size))
@@ -136,7 +186,7 @@ func runUI() {
 		var ops op.Ops
 		var editor widget.Editor
 		editor.Submit = false
-		var sendBtn, pasteBtn, clearBtn, updBtn, autoBtn widget.Clickable
+		var sendBtn, pasteBtn, clearBtn, updBtn, _ widget.Clickable
 		var list widget.List
 		list.Axis = layout.Vertical
 		trustBtns := map[string]*widget.Clickable{}
@@ -188,9 +238,6 @@ func runUI() {
 				}
 				if updBtn.Clicked(gtx) {
 					checkUpdateAsync()
-				}
-				if autoBtn.Clicked(gtx) {
-					autostartSet(!autostartGet())
 				}
 
 				mu.Lock()
@@ -290,22 +337,10 @@ func runUI() {
 						return l.Layout(gtx)
 					}
 				}
-				redBtn := func(b *widget.Clickable, s string) layout.Widget {
-					return func(gtx layout.Context) layout.Dimensions {
-						bt := material.Button(th, b, s)
-						bt.Background = colRed
-						return bt.Layout(gtx)
-					}
+				redBtn := func(b *widget.Clickable, t string) layout.Widget {
+					return func(gtx layout.Context) layout.Dimensions { return pillBtn(gtx, th, b, t) }
 				}
-				ghostBtn := func(b *widget.Clickable, s string) layout.Widget {
-					return func(gtx layout.Context) layout.Dimensions {
-						bt := material.Button(th, b, s)
-						bt.Background = color.NRGBA{40, 40, 40, 255}
-						bt.Color = colDim
-						return bt.Layout(gtx)
-					}
-				}
-
+				ghostBtn := redBtn
 				items := []layout.Widget{}
 				items = append(items, func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -373,8 +408,8 @@ func runUI() {
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return iconBtn(gtx, delBtns[p.ID], color.NRGBA{40, 40, 40, 255}, func(sz float32) {
-										drawX(gtx.Ops, sz, colRed)
+									return iconBtn(gtx, delBtns[p.ID], color.NRGBA{}, func(sz float32) {
+										drawX(gtx.Ops, sz, color.NRGBA{255, 255, 255, 255})
 									})
 								}),
 							)
@@ -417,7 +452,7 @@ func runUI() {
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									bg := color.NRGBA{40, 40, 40, 255}
+									bg := color.NRGBA{}
 									anim := false
 									var k float32
 									if at, ok := copiedAt[c.ID]; ok {
@@ -425,7 +460,7 @@ func runUI() {
 										if el < 1.4 {
 											anim = true
 											tt := float32(el / 1.4)
-											bg = lerp(colGrn, color.NRGBA{40, 40, 40, 255}, tt*tt)
+											bg = lerp(colGrn, colRed, tt*tt)
 											pop := float32(el / 0.25)
 											if pop > 1 {
 												pop = 1
@@ -441,7 +476,7 @@ func runUI() {
 										if anim {
 											drawCheck(gtx.Ops, sz, color.NRGBA{255, 255, 255, 255}, k)
 										} else {
-											drawCopy(gtx.Ops, sz, colTxt)
+											drawCopy(gtx.Ops, sz, color.NRGBA{255, 255, 255, 255})
 										}
 									})
 								}),
@@ -453,14 +488,6 @@ func runUI() {
 					return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 							layout.Rigid(small("اسم الجهاز: "+devName, colDim)),
-							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								lbl := "تشغيل مع ويندوز: لأ (دوس للتفعيل)"
-								if autostartGet() {
-									lbl = "تشغيل مع ويندوز: آه (دوس للإلغاء)"
-								}
-								return ghostBtn(&autoBtn, lbl)(gtx)
-							}),
 							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 							layout.Rigid(ghostBtn(&updBtn, "فحص التحديثات")),
 							layout.Rigid(small(updMsg, colDim)),
