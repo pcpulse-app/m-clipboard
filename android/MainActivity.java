@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.2.1";
+    static final String VERSION = "1.3.0";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
 
         buildUI();
         startNet();
+        ui.postDelayed(() -> doCheck(false), 2500);
     }
 
     @Override
@@ -644,12 +645,28 @@ public class MainActivity extends Activity {
 
     // ---------------- update check ----------------
 
-    void checkUpdate() {
-        ProgressBar pb = new ProgressBar(this);
-        AlertDialog d = new AlertDialog.Builder(this).setView(pb).setCancelable(true).create();
-        d.show();
+    static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int p = 0, q = 0;
+            try { if (i < x.length) p = Integer.parseInt(x[i].trim()); } catch (Exception ignored) {}
+            try { if (i < y.length) q = Integer.parseInt(y[i].trim()); } catch (Exception ignored) {}
+            if (p != q) return p > q;
+        }
+        return false;
+    }
+
+    void checkUpdate() { doCheck(true); }
+
+    void doCheck(final boolean manual) {
+        final AlertDialog d;
+        if (manual) {
+            ProgressBar pb = new ProgressBar(this);
+            d = new AlertDialog.Builder(this).setView(pb).setCancelable(true).create();
+            d.show();
+        } else d = null;
         new Thread(() -> {
-            String latest = null, url = null;
+            String latest = null, apk = null;
             try {
                 HttpsURLConnection c = (HttpsURLConnection) new URL("https://api.github.com/repos/pcpulse-app/m-clipboard/releases/latest").openConnection();
                 c.setConnectTimeout(8000);
@@ -663,24 +680,77 @@ public class MainActivity extends Activity {
                     while ((r = in.read(buf)) != -1) bos.write(buf, 0, r);
                     JSONObject j = new JSONObject(bos.toString("UTF-8"));
                     latest = j.optString("tag_name").replace("v", "");
-                    url = j.optString("html_url");
+                    JSONArray as = j.optJSONArray("assets");
+                    if (as != null) for (int i = 0; i < as.length(); i++) {
+                        JSONObject o = as.getJSONObject(i);
+                        if (o.optString("name").toLowerCase(Locale.US).endsWith(".apk")) apk = o.optString("browser_download_url");
+                    }
                 }
             } catch (Exception ignored) {}
-            final String fLatest = latest, fUrl = url;
+            final String fLatest = latest, fApk = apk;
             ui.post(() -> {
-                d.dismiss();
+                if (d != null) d.dismiss();
                 if (fLatest == null) {
-                    new AlertDialog.Builder(this).setMessage("مش قادر يوصل للإنترنت دلوقتي. (المزامنة نفسها مالهاش دعوة بالنت)").setPositiveButton("تمام", null).show();
-                } else if (!fLatest.equals(VERSION)) {
+                    if (manual) new AlertDialog.Builder(this).setMessage("مش قادر يوصل للإنترنت دلوقتي. (المزامنة نفسها مالهاش دعوة بالنت)").setPositiveButton("تمام", null).show();
+                } else if (newer(fLatest, VERSION) && fApk != null) {
                     new AlertDialog.Builder(this)
                             .setTitle("في تحديث جديد v" + fLatest)
-                            .setMessage("عاوز تحمّله؟")
-                            .setPositiveButton("حمّل", (x, y) -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fUrl))))
-                            .setNegativeButton("لأ", null).show();
-                } else {
+                            .setMessage("هينزّل ويفتحلك شاشة التثبيت.")
+                            .setPositiveButton("حدّث الآن", (x, y) -> downloadAndInstall(fApk))
+                            .setNegativeButton("بعدين", null).show();
+                } else if (manual) {
                     new AlertDialog.Builder(this).setMessage("أنت على آخر نسخة ✅").setPositiveButton("تمام", null).show();
                 }
             });
         }, "update").start();
+    }
+
+    void downloadAndInstall(final String url) {
+        final ProgressBar pb = new ProgressBar(this);
+        final AlertDialog d = new AlertDialog.Builder(this).setTitle("بينزّل التحديث...").setView(pb).setCancelable(false).create();
+        d.show();
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                java.io.File f = new java.io.File(getCacheDir(), "update.apk");
+                HttpsURLConnection c = (HttpsURLConnection) new URL(url).openConnection();
+                c.setInstanceFollowRedirects(true);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent", "mclipboard");
+                int code = c.getResponseCode();
+                if (code == 200) {
+                    InputStream in = c.getInputStream();
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+                    byte[] buf = new byte[16384];
+                    int r;
+                    long total = 0;
+                    while ((r = in.read(buf)) != -1) { out.write(buf, 0, r); total += r; }
+                    out.close();
+                    ok = total > 10000;
+                }
+            } catch (Exception ignored) {}
+            final boolean fok = ok;
+            ui.post(() -> {
+                d.dismiss();
+                if (!fok) {
+                    new AlertDialog.Builder(this).setMessage("التنزيل فشل. جرّب تاني.").setPositiveButton("تمام", null).show();
+                    return;
+                }
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                        Toast.makeText(this, "فعّل «السماح بتثبيت التطبيقات» للتطبيق ده وارجع", Toast.LENGTH_LONG).show();
+                        startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                        return;
+                    }
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(Uri.parse("content://com.mdibrahim.mclipboard.apk/update.apk"), "application/vnd.android.package-archive");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception e) {
+                    new AlertDialog.Builder(this).setMessage("مش قادر يفتح التثبيت: " + e.getMessage()).setPositiveButton("تمام", null).show();
+                }
+            });
+        }, "download").start();
     }
 }
