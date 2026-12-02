@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,7 +22,7 @@ import (
 )
 
 const (
-	Version      = "1.2.1"
+	Version      = "1.3.0"
 	ClipPort     = 47831
 	DiscPort     = 47832
 	IPCPort      = 47830
@@ -429,36 +431,154 @@ var updateState struct {
 	sync.Mutex
 	Checking bool
 	Latest   string
-	URL      string
+	AssetURL string
 	Done     bool
+	Applying bool
+	Err      string
+}
+
+func verNewer(a, b string) bool { // a newer than b
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < 3; i++ {
+		var x, y int
+		if i < len(pa) {
+			fmt.Sscanf(pa[i], "%d", &x)
+		}
+		if i < len(pb) {
+			fmt.Sscanf(pb[i], "%d", &y)
+		}
+		if x != y {
+			return x > y
+		}
+	}
+	return false
+}
+
+func updateAvailable() bool {
+	updateState.Lock()
+	defer updateState.Unlock()
+	return updateState.Latest != "" && updateState.AssetURL != "" && verNewer(updateState.Latest, Version)
 }
 
 func checkUpdateAsync() {
 	updateState.Lock()
+	if updateState.Checking {
+		updateState.Unlock()
+		return
+	}
 	updateState.Checking = true
 	updateState.Done = false
 	updateState.Unlock()
 	go func() {
-		tag, url := "", ""
-		cli := &http.Client{Timeout: 8 * time.Second}
+		tag, asset := "", ""
+		cli := &http.Client{Timeout: 10 * time.Second}
 		resp, err := cli.Get("https://api.github.com/repos/" + UpdateRepo + "/releases/latest")
 		if err == nil {
 			defer resp.Body.Close()
 			var d struct {
 				TagName string `json:"tag_name"`
-				HTMLURL string `json:"html_url"`
+				Assets  []struct {
+					Name string `json:"name"`
+					URL  string `json:"browser_download_url"`
+				} `json:"assets"`
 			}
 			if json.NewDecoder(resp.Body).Decode(&d) == nil {
 				tag = strings.TrimPrefix(d.TagName, "v")
-				url = d.HTMLURL
+				for _, a := range d.Assets {
+					if strings.HasSuffix(strings.ToLower(a.Name), "windows.zip") {
+						asset = a.URL
+					}
+				}
 			}
 		}
 		updateState.Lock()
 		updateState.Checking = false
 		updateState.Latest = tag
-		updateState.URL = url
+		updateState.AssetURL = asset
 		updateState.Done = true
 		updateState.Unlock()
+	}()
+}
+
+func applyUpdateAsync() {
+	updateState.Lock()
+	if updateState.Applying || updateState.AssetURL == "" {
+		updateState.Unlock()
+		return
+	}
+	updateState.Applying = true
+	updateState.Err = ""
+	url := updateState.AssetURL
+	updateState.Unlock()
+	go func() {
+		fail := func(s string) {
+			logf("update: %s", s)
+			updateState.Lock()
+			updateState.Applying = false
+			updateState.Err = s
+			updateState.Unlock()
+		}
+		cli := &http.Client{Timeout: 3 * time.Minute}
+		resp, err := cli.Get(url)
+		if err != nil || resp.StatusCode != 200 {
+			fail("مش قادر ينزّل التحديث")
+			return
+		}
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			fail("التنزيل اتقطع")
+			return
+		}
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			fail("ملف التحديث تالف")
+			return
+		}
+		var exeData []byte
+		for _, f := range zr.File {
+			if strings.HasSuffix(strings.ToLower(f.Name), "mclipboard.exe") {
+				rc, err := f.Open()
+				if err == nil {
+					exeData, _ = io.ReadAll(rc)
+					rc.Close()
+				}
+			}
+		}
+		if len(exeData) < 1000000 {
+			fail("ملف التحديث ناقص")
+			return
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			fail("مش لاقي مكان البرنامج")
+			return
+		}
+		newPath := exe + ".new"
+		oldPath := exe + ".old"
+		if err := os.WriteFile(newPath, exeData, 0755); err != nil {
+			fail("مش قادر يكتب في فولدر البرنامج")
+			return
+		}
+		os.Remove(oldPath)
+		if err := os.Rename(exe, oldPath); err != nil {
+			os.Remove(newPath)
+			fail("مش قادر يستبدل البرنامج")
+			return
+		}
+		if err := os.Rename(newPath, exe); err != nil {
+			os.Rename(oldPath, exe)
+			fail("مش قادر يستبدل البرنامج")
+			return
+		}
+		cmd := exec.Command(exe, "--after-update")
+		if err := cmd.Start(); err != nil {
+			os.Remove(exe)
+			os.Rename(oldPath, exe)
+			fail("مش قادر يشغّل النسخة الجديدة")
+			return
+		}
+		os.Exit(0)
 	}()
 }
 
@@ -486,6 +606,19 @@ func ipcListener() {
 // ---------- main ----------
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--after-update" {
+		time.Sleep(1500 * time.Millisecond)
+		if exe, err := os.Executable(); err == nil {
+			go func() {
+				for i := 0; i < 20; i++ {
+					if os.Remove(exe+".old") == nil || !fileExists(exe+".old") {
+						return
+					}
+					time.Sleep(time.Second)
+				}
+			}()
+		}
+	}
 	if !singleInstance() {
 		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", IPCPort), 800*time.Millisecond)
 		if err == nil {
@@ -509,4 +642,9 @@ func main() {
 	go lan.ListenAndServe()
 
 	runUI() // blocks; keeps process alive headless when the window is closed
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
