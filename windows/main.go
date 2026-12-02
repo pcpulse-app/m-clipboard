@@ -17,11 +17,10 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 )
 
 const (
-	Version      = "1.2.0"
+	Version      = "1.2.1"
 	ClipPort     = 47831
 	DiscPort     = 47832
 	IPCPort      = 47830
@@ -461,32 +460,6 @@ func checkUpdateAsync() {
 		updateState.Done = true
 		updateState.Unlock()
 	}()
-}
-
-// ---------- autostart ----------
-
-func autostartGet() bool {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.QUERY_VALUE)
-	if err != nil {
-		return false
-	}
-	defer k.Close()
-	_, _, err = k.GetStringValue("MClipboard")
-	return err == nil
-}
-
-func autostartSet(on bool) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
-	if err != nil {
-		return
-	}
-	defer k.Close()
-	if on {
-		exe, _ := os.Executable()
-		k.SetStringValue("MClipboard", exe)
-	} else {
-		k.DeleteValue("MClipboard")
-	}
 }
 
 // ---------- IPC (reopen window) ----------
