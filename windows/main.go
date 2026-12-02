@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	Version      = "1.3.0"
+	Version      = "1.4.0"
 	ClipPort     = 47831
 	DiscPort     = 47832
 	IPCPort      = 47830
@@ -416,7 +416,7 @@ func clipHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if senderName == "" {
-		senderName = "جهاز"
+		senderName = "Device"
 	}
 	lastSetText = text
 	lastSetAt = time.Now()
@@ -521,18 +521,18 @@ func applyUpdateAsync() {
 		cli := &http.Client{Timeout: 3 * time.Minute}
 		resp, err := cli.Get(url)
 		if err != nil || resp.StatusCode != 200 {
-			fail("مش قادر ينزّل التحديث")
+			fail("Could not download the update")
 			return
 		}
 		data, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			fail("التنزيل اتقطع")
+			fail("Download interrupted")
 			return
 		}
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
-			fail("ملف التحديث تالف")
+			fail("Update file is corrupt")
 			return
 		}
 		var exeData []byte
@@ -546,36 +546,36 @@ func applyUpdateAsync() {
 			}
 		}
 		if len(exeData) < 1000000 {
-			fail("ملف التحديث ناقص")
+			fail("Update file is incomplete")
 			return
 		}
 		exe, err := os.Executable()
 		if err != nil {
-			fail("مش لاقي مكان البرنامج")
+			fail("Could not locate the program")
 			return
 		}
 		newPath := exe + ".new"
 		oldPath := exe + ".old"
 		if err := os.WriteFile(newPath, exeData, 0755); err != nil {
-			fail("مش قادر يكتب في فولدر البرنامج")
+			fail("Could not write to the program folder")
 			return
 		}
 		os.Remove(oldPath)
 		if err := os.Rename(exe, oldPath); err != nil {
 			os.Remove(newPath)
-			fail("مش قادر يستبدل البرنامج")
+			fail("Could not replace the program")
 			return
 		}
 		if err := os.Rename(newPath, exe); err != nil {
 			os.Rename(oldPath, exe)
-			fail("مش قادر يستبدل البرنامج")
+			fail("Could not replace the program")
 			return
 		}
 		cmd := exec.Command(exe, "--after-update")
 		if err := cmd.Start(); err != nil {
 			os.Remove(exe)
 			os.Rename(oldPath, exe)
-			fail("مش قادر يشغّل النسخة الجديدة")
+			fail("Could not start the new version")
 			return
 		}
 		os.Exit(0)
