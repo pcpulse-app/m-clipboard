@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.4.1";
+    static final String VERSION = "1.4.2";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
@@ -417,7 +417,7 @@ public class MainActivity extends Activity {
                     card.addView(row);
                     TextView meta = new TextView(this);
                     meta.setText("From: " + c.getString("from") + " · " + fmt(c.getLong("ts")));
-                    meta.setTextColor(DIM);
+                    meta.setTextColor(RED);
                     meta.setTextSize(11);
                     meta.setPadding(0, dp(6), 0, 0);
                     card.addView(meta);
