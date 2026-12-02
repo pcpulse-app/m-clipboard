@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	_ "image/png"
 	_ "embed"
 	"fmt"
 	"image"
@@ -25,6 +27,17 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 )
+
+//go:embed icon-256.png
+var iconPNG []byte
+
+var iconOp paint.ImageOp
+
+func init() {
+	if im, _, err := image.Decode(bytes.NewReader(iconPNG)); err == nil {
+		iconOp = paint.NewImageOp(im)
+	}
+}
 
 //go:embed Amiri-Regular.ttf
 var amiriTTF []byte
@@ -106,8 +119,8 @@ func pillBtn(gtx layout.Context, th *material.Theme, b *widget.Clickable, label 
 	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		pointer.CursorPointer.Add(gtx.Ops)
 		m := op.Record(gtx.Ops)
-		dims := layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(18), Right: unit.Dp(18)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			l := material.Body1(th, label)
+		dims := layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			l := material.Body2(th, label)
 			l.Color = color.NRGBA{255, 255, 255, 255}
 			return l.Layout(gtx)
 		})
@@ -230,7 +243,7 @@ func runUI() {
 						setClipboardText(t)
 						broadcastClip(t)
 						editor.SetText("")
-						setStatus("اتبعت ✅")
+						setStatus("Sent ✓")
 					}
 				}
 				if pasteBtn.Clicked(gtx) {
@@ -317,7 +330,7 @@ func runUI() {
 						lastSetAt = time.Now()
 						setClipboardText(c.Text)
 						copiedAt[c.ID] = time.Now()
-						setStatus("اتنسخ ✅")
+						setStatus("Copied ✓")
 					}
 				}
 
@@ -328,14 +341,14 @@ func runUI() {
 				if updateState.Err != "" {
 					updMsg = updateState.Err
 				} else if updateState.Checking {
-					updMsg = "بيدوّر..."
+					updMsg = "Checking..."
 				} else if updateState.Done {
 					if updateState.Latest == "" {
-						updMsg = "مش قادر يوصل للإنترنت"
+						updMsg = "Could not reach GitHub"
 					} else if verNewer(updateState.Latest, Version) {
-						updMsg = "في تحديث v" + updateState.Latest
+						updMsg = "Update available v" + updateState.Latest
 					} else {
-						updMsg = "أنت على آخر نسخة ✅"
+						updMsg = "You are up to date ✓"
 					}
 				}
 				updateState.Unlock()
@@ -351,6 +364,14 @@ func runUI() {
 						return l.Layout(gtx)
 					}
 				}
+				centered := func(t string, c color.NRGBA) layout.Widget {
+					return func(gtx layout.Context) layout.Dimensions {
+						l := material.Body2(th, t)
+						l.Color = c
+						l.Alignment = text.Middle
+						return l.Layout(gtx)
+					}
+				}
 				redBtn := func(b *widget.Clickable, t string) layout.Widget {
 					return func(gtx layout.Context) layout.Dimensions { return pillBtn(gtx, th, b, t) }
 				}
@@ -358,21 +379,34 @@ func runUI() {
 				items := []layout.Widget{}
 				items = append(items, func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						t := material.H5(th, "M Clipboard  v"+Version)
-						t.Color = colRed
-						return t.Layout(gtx)
+						return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								sz := gtx.Dp(72)
+								gtx.Constraints = layout.Exact(image.Pt(sz, sz))
+								return widget.Image{Src: iconOp, Fit: widget.Contain}.Layout(gtx)
+							}),
+							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								t := material.H6(th, "M Clipboard")
+								t.Color = colRed
+								t.Alignment = text.Middle
+								return t.Layout(gtx)
+							}),
+						)
+						})
 					})
 				})
 				if hasUpd {
 					items = append(items, func(gtx layout.Context) layout.Dimensions {
 						return card(gtx, func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-								layout.Flexed(1, small("في تحديث جديد v"+updLatest, colTxt)),
+								layout.Flexed(1, small("New version v"+updLatest, colTxt)),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									if applying {
-										return small("بينزّل ويتثبّت...", colGrn)(gtx)
+										return small("Downloading and installing...", colGrn)(gtx)
 									}
-									return pillBtn(gtx, th, &applyBtn, "حدّث الآن")
+									return pillBtn(gtx, th, &applyBtn, "Update Now")
 								}),
 							)
 						})
@@ -382,7 +416,7 @@ func runUI() {
 					return card(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								ed := material.Editor(th, &editor, "اكتب أو الصق هنا...")
+								ed := material.Editor(th, &editor, "Type or paste here...")
 								ed.HintColor = colDim
 								gtx.Constraints.Min.Y = gtx.Dp(60)
 								return ed.Layout(gtx)
@@ -390,9 +424,9 @@ func runUI() {
 							layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-									layout.Rigid(ghostBtn(&pasteBtn, "الصق")),
+									layout.Rigid(ghostBtn(&pasteBtn, "Paste")),
 									layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-									layout.Rigid(redBtn(&sendBtn, "إرسال للأجهزة")),
+									layout.Rigid(redBtn(&sendBtn, "Send to devices")),
 								)
 							}),
 						)
@@ -400,26 +434,26 @@ func runUI() {
 				})
 				items = append(items, func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return material.Subtitle1(th, "الأجهزة على الشبكة").Layout(gtx)
+						return material.Subtitle1(th, "Devices on network").Layout(gtx)
 					})
 				})
 				if len(ps) == 0 {
 					items = append(items, func(gtx layout.Context) layout.Dimensions {
-						return card(gtx, small("مفيش أجهزة تانية ظاهرة دلوقتي", colDim))
+						return card(gtx, small("No other devices found yet", colDim))
 					})
 				}
 				for _, p := range ps {
 					p := p
 					items = append(items, func(gtx layout.Context) layout.Dimensions {
 						return card(gtx, func(gtx layout.Context) layout.Dimensions {
-							kind := "كمبيوتر"
+							kind := "Computer"
 							if p.Kind == "phone" {
-								kind = "موبايل"
+								kind = "Phone"
 							}
-							st := "غير متصل"
+							st := "Offline"
 							dc := colDim
 							if p.Online {
-								st = "متصل"
+								st = "Online"
 								dc = colGrn
 							}
 							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -431,9 +465,9 @@ func runUI() {
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									if p.Trusted {
-										return small("موثوق", colGrn)(gtx)
+										return small("Trusted", colGrn)(gtx)
 									}
-									return redBtn(trustBtns[p.ID], "وثّق")(gtx)
+									return redBtn(trustBtns[p.ID], "Trust")(gtx)
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -448,14 +482,14 @@ func runUI() {
 				items = append(items, func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-							layout.Flexed(1, material.Subtitle1(th, "السجل").Layout),
-							layout.Rigid(ghostBtn(&clearBtn, "مسح")),
+							layout.Flexed(1, material.Subtitle1(th, "History").Layout),
+							layout.Rigid(ghostBtn(&clearBtn, "Clear")),
 						)
 					})
 				})
 				if len(hist) == 0 {
 					items = append(items, func(gtx layout.Context) layout.Dimensions {
-						return card(gtx, small("لسه مفيش حاجة اتنسخت", colDim))
+						return card(gtx, small("Nothing copied yet", colDim))
 					})
 				}
 				for _, c := range hist {
@@ -467,7 +501,7 @@ func runUI() {
 							if len(r) > 240 {
 								t = string(r[:240]) + "…"
 							}
-							meta := fmt.Sprintf("من: %s · %s", c.From, time.UnixMilli(c.TS).Format("03:04 PM"))
+							meta := fmt.Sprintf("From: %s · %s", c.From, time.UnixMilli(c.TS).Format("03:04 PM"))
 							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 								layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -516,12 +550,13 @@ func runUI() {
 				items = append(items, func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(small("اسم الجهاز: "+devName, colDim)),
+							layout.Rigid(small("Device name: "+devName, colDim)),
 							layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-							layout.Rigid(ghostBtn(&updBtn, "فحص التحديثات")),
+							layout.Rigid(ghostBtn(&updBtn, "Check for updates")),
 							layout.Rigid(small(updMsg, colDim)),
 							layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-							layout.Rigid(small("Designed by Mohamed Ibrahim © 2027", colDim)),
+							layout.Rigid(centered("Designed by Mohamed Ibrahim © 2027", colDim)),
+							layout.Rigid(centered("Version "+Version, colDim)),
 						)
 					})
 				})
