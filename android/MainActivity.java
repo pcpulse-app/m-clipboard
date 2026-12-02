@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.0.0";
+    static final String VERSION = "1.2.0";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
         body.addView(historyBox);
 
         TextView credit = new TextView(this);
-        credit.setText("Developed by Mohamed Ibrahim © 2026 — All rights reserved");
+        credit.setText("Designed by Mohamed Ibrahim © 2027");
         credit.setTextColor(DIM);
         credit.setTextSize(11);
         credit.setGravity(Gravity.CENTER);
