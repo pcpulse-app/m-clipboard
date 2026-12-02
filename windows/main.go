@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	Version      = "1.4.1"
+	Version      = "1.4.2"
 	ClipPort     = 47831
 	DiscPort     = 47832
 	IPCPort      = 47830
