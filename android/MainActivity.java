@@ -7,7 +7,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -52,7 +54,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.3.0";
+    static final String VERSION = "1.4.0";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
@@ -131,8 +133,10 @@ public class MainActivity extends Activity {
         b.setTextColor(Color.WHITE);
         GradientDrawable g = new GradientDrawable();
         g.setColor(RED);
-        g.setCornerRadius(dp(10));
+        g.setCornerRadius(dp(20));
         b.setBackground(g);
+        b.setAllCaps(false); b.setTextSize(13); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setPadding(dp(14), dp(6), dp(14), dp(6));
         return b;
     }
 
@@ -144,7 +148,10 @@ public class MainActivity extends Activity {
         g.setColor(Color.TRANSPARENT);
         g.setCornerRadius(dp(10));
         g.setStroke(dp(1), Color.rgb(60, 60, 60));
+        g.setCornerRadius(dp(20));
         b.setBackground(g);
+        b.setAllCaps(false); b.setTextSize(13); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setPadding(dp(14), dp(6), dp(14), dp(6));
         return b;
     }
 
@@ -167,7 +174,7 @@ public class MainActivity extends Activity {
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button upd = ghostButton("تحديث");
+        Button upd = ghostButton("Updates");
         upd.setOnClickListener(v -> checkUpdate());
         header.addView(upd);
         root.addView(header);
@@ -191,7 +198,7 @@ public class MainActivity extends Activity {
         body.addView(sendCard, margins(0, 0, 0, dp(12)));
 
         sendBox = new EditText(this);
-        sendBox.setHint("اكتب أو الصق هنا...");
+        sendBox.setHint("Type or paste here...");
         sendBox.setHintTextColor(DIM);
         sendBox.setTextColor(Color.WHITE);
         sendBox.setBackgroundColor(Color.TRANSPARENT);
@@ -202,9 +209,9 @@ public class MainActivity extends Activity {
         LinearLayout sendRow = new LinearLayout(this);
         sendRow.setOrientation(LinearLayout.HORIZONTAL);
         sendRow.setGravity(Gravity.END);
-        Button paste = ghostButton("الصق");
+        Button paste = ghostButton("Paste");
         paste.setOnClickListener(v -> pasteIntoBox());
-        Button send = actionButton("إرسال للأجهزة");
+        Button send = actionButton("Send to devices");
         send.setOnClickListener(v -> sendFromBox());
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp1.setMargins(dp(8), dp(8), 0, 0);
@@ -213,14 +220,14 @@ public class MainActivity extends Activity {
         sendCard.addView(sendRow);
 
         // devices
-        TextView devLabel = sectionLabel("الأجهزة على الشبكة");
+        TextView devLabel = sectionLabel("Devices on network");
         body.addView(devLabel);
         devicesBox = new LinearLayout(this);
         devicesBox.setOrientation(LinearLayout.VERTICAL);
         body.addView(devicesBox, margins(0, 0, 0, dp(12)));
 
         TextView hint = new TextView(this);
-        hint.setText("الأجهزة بتتعرف على بعض أوتوماتيك على نفس الواي فاي. جهاز جديد لازم تدوس «وثّق» أول مرة.");
+        hint.setText("Devices find each other automatically on the same Wi-Fi. Tap Trust the first time.");
         hint.setTextColor(DIM);
         hint.setTextSize(12);
         hint.setPadding(0, 0, 0, dp(8));
@@ -230,9 +237,9 @@ public class MainActivity extends Activity {
         LinearLayout histHead = new LinearLayout(this);
         histHead.setOrientation(LinearLayout.HORIZONTAL);
         histHead.setGravity(Gravity.CENTER_VERTICAL);
-        TextView histLabel = sectionLabel("السجل");
+        TextView histLabel = sectionLabel("History");
         histHead.addView(histLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button clear = ghostButton("مسح");
+        Button clear = ghostButton("Clear");
         clear.setOnClickListener(v -> {
             synchronized (history) { while (history.length() > 0) history.remove(0); }
             saveAll();
@@ -273,13 +280,40 @@ public class MainActivity extends Activity {
         return p;
     }
 
+    class IconView extends View {
+        int kind; boolean done;
+        Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        IconView(Context c, int kind) { super(c); this.kind = kind; }
+        @Override protected void onMeasure(int w, int h) { setMeasuredDimension(dp(34), dp(34)); }
+        @Override protected void onDraw(Canvas cv) {
+            float u = getWidth() / 36f;
+            pt.setStyle(Paint.Style.FILL);
+            pt.setColor(done ? GREEN : (kind == 0 ? Color.rgb(60, 60, 60) : RED));
+            cv.drawCircle(getWidth() / 2f, getHeight() / 2f, getWidth() / 2f, pt);
+            pt.setStyle(Paint.Style.STROKE);
+            pt.setStrokeWidth(2.2f * u);
+            pt.setStrokeCap(Paint.Cap.ROUND);
+            pt.setColor(Color.WHITE);
+            if (kind == 0) {
+                cv.drawLine(12 * u, 12 * u, 24 * u, 24 * u, pt);
+                cv.drawLine(24 * u, 12 * u, 12 * u, 24 * u, pt);
+            } else if (done) {
+                cv.drawLine(10 * u, 18 * u, 15.5f * u, 24 * u, pt);
+                cv.drawLine(15.5f * u, 24 * u, 26 * u, 12 * u, pt);
+            } else {
+                cv.drawRoundRect(14 * u, 8 * u, 27 * u, 24 * u, 3 * u, 3 * u, pt);
+                cv.drawRoundRect(9 * u, 12 * u, 22 * u, 28 * u, 3 * u, 3 * u, pt);
+            }
+        }
+    }
+
     void refreshUI() {
         // devices
         devicesBox.removeAllViews();
         synchronized (peers) {
             if (peers.isEmpty()) {
                 TextView e = new TextView(this);
-                e.setText("مفيش أجهزة تانية ظاهرة دلوقتي");
+                e.setText("No other devices found yet");
                 e.setTextColor(DIM);
                 e.setGravity(Gravity.CENTER);
                 e.setPadding(0, dp(14), 0, dp(14));
@@ -303,27 +337,37 @@ public class MainActivity extends Activity {
                 LinearLayout info = new LinearLayout(this);
                 info.setOrientation(LinearLayout.VERTICAL);
                 TextView nm = new TextView(this);
-                nm.setText(p.name == null || p.name.isEmpty() ? "جهاز" : p.name);
+                nm.setText(p.name == null || p.name.isEmpty() ? "Device" : p.name);
                 nm.setTextColor(Color.WHITE);
                 nm.setTextSize(15);
                 info.addView(nm);
                 TextView kd = new TextView(this);
-                kd.setText(("phone".equals(p.kind) ? "موبايل" : "كمبيوتر") + " · " + (online ? "متصل" : "غير متصل"));
+                kd.setText(("phone".equals(p.kind) ? "Phone" : "Computer") + " · " + (online ? "Online" : "Offline"));
                 kd.setTextColor(DIM);
                 kd.setTextSize(11);
                 info.addView(kd);
                 card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
                 if (p.trusted) {
                     TextView badge = new TextView(this);
-                    badge.setText("موثوق");
+                    badge.setText("Trusted");
                     badge.setTextColor(GREEN);
                     badge.setTextSize(12);
                     card.addView(badge);
                 } else {
-                    Button tr = actionButton("وثّق");
+                    Button tr = actionButton("Trust");
                     tr.setOnClickListener(v -> trustPeer(p.id));
                     card.addView(tr);
                 }
+                IconView xb = new IconView(this, 0);
+                xb.setOnClickListener(v -> {
+                    synchronized (peers) { peers.remove(p.id); }
+                    trusted.remove(p.id);
+                    saveAll();
+                    refreshUI();
+                });
+                LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(dp(34), dp(34));
+                xl.setMargins(dp(8), 0, 0, 0);
+                card.addView(xb, xl);
                 LinearLayout.LayoutParams cp = margins(0, 0, 0, dp(8));
                 devicesBox.addView(card, cp);
             }
@@ -334,7 +378,7 @@ public class MainActivity extends Activity {
         synchronized (history) {
             if (history.length() == 0) {
                 TextView e = new TextView(this);
-                e.setText("لسه مفيش حاجة");
+                e.setText("Nothing copied yet");
                 e.setTextColor(DIM);
                 e.setGravity(Gravity.CENTER);
                 e.setPadding(0, dp(14), 0, dp(14));
@@ -354,18 +398,28 @@ public class MainActivity extends Activity {
                     txt.setTextColor(Color.WHITE);
                     txt.setTextSize(14);
                     txt.setMaxLines(5);
-                    card.addView(txt);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.addView(txt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                    final IconView cb = new IconView(this, 1);
+                    final String fullText = c.getString("text");
+                    cb.setOnClickListener(v -> {
+                        setClipboard(fullText);
+                        cb.done = true; cb.invalidate();
+                        cb.animate().scaleX(1.25f).scaleY(1.25f).setDuration(120).withEndAction(() -> cb.animate().scaleX(1f).scaleY(1f).setDuration(120).start()).start();
+                        cb.postDelayed(() -> { cb.done = false; cb.invalidate(); }, 1200);
+                    });
+                    LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(34), dp(34));
+                    bl.setMargins(dp(8), 0, 0, 0);
+                    row.addView(cb, bl);
+                    card.addView(row);
                     TextView meta = new TextView(this);
-                    meta.setText("من: " + c.getString("from") + " · " + fmt(c.getLong("ts")));
+                    meta.setText("From: " + c.getString("from") + " · " + fmt(c.getLong("ts")));
                     meta.setTextColor(DIM);
                     meta.setTextSize(11);
                     meta.setPadding(0, dp(6), 0, 0);
                     card.addView(meta);
                     final String full = c.getString("text");
-                    card.setOnClickListener(v -> {
-                        setClipboard(full);
-                        toast("اتنسخ ✅");
-                    });
                     historyBox.addView(card, margins(0, 0, 0, dp(8)));
                 } catch (Exception ignored) {}
             }
@@ -403,7 +457,7 @@ public class MainActivity extends Activity {
         setClipboard(t);
         broadcast(t);
         refreshUI();
-        toast("اتبعت ✅");
+        toast("Sent ✓");
     }
 
     // ---------------- storage ----------------
@@ -440,7 +494,7 @@ public class MainActivity extends Activity {
         try {
             Peer p;
             synchronized (peers) { p = peers.get(id); }
-            trusted.put(id, p != null ? p.name : "جهاز");
+            trusted.put(id, p != null ? p.name : "Device");
             if (p != null) p.trusted = true;
             saveAll();
             refreshUI();
@@ -536,9 +590,9 @@ public class MainActivity extends Activity {
             }
         } catch (Exception e) {
             ui.post(() -> new AlertDialog.Builder(this)
-                    .setTitle("مشكلة")
-                    .setMessage("مش قادر يفتح بورت المزامنة. جرّب تقفل وتفتح التطبيق.")
-                    .setPositiveButton("تمام", null).show());
+                    .setTitle("Problem")
+                    .setMessage("Could not open the sync port. Close and reopen the app.")
+                    .setPositiveButton("OK", null).show());
         } finally {
             if (ss != null) try { ss.close(); } catch (Exception ignored) {}
         }
@@ -589,12 +643,12 @@ public class MainActivity extends Activity {
                 return;
             }
             if (text.length() > MAX_CLIP) { respond(c, 413); return; }
-            String from = trusted.optString(sender, "جهاز");
+            String from = trusted.optString(sender, "Device");
             setClipboard(text);
             addHistory(text, from);
             ui.post(() -> {
                 refreshUI();
-                toast("وصلك نص من " + from + " 📋");
+                toast("Text received from " + from + " 📋");
             });
             respond(c, 200);
         } catch (Exception e) {
@@ -691,15 +745,15 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (d != null) d.dismiss();
                 if (fLatest == null) {
-                    if (manual) new AlertDialog.Builder(this).setMessage("مش قادر يوصل للإنترنت دلوقتي. (المزامنة نفسها مالهاش دعوة بالنت)").setPositiveButton("تمام", null).show();
+                    if (manual) new AlertDialog.Builder(this).setMessage("Could not reach GitHub. (Sync itself does not need internet)").setPositiveButton("OK", null).show();
                 } else if (newer(fLatest, VERSION) && fApk != null) {
                     new AlertDialog.Builder(this)
-                            .setTitle("في تحديث جديد v" + fLatest)
-                            .setMessage("هينزّل ويفتحلك شاشة التثبيت.")
-                            .setPositiveButton("حدّث الآن", (x, y) -> downloadAndInstall(fApk))
-                            .setNegativeButton("بعدين", null).show();
+                            .setTitle("New version v" + fLatest)
+                            .setMessage("It will download and open the installer.")
+                            .setPositiveButton("Update Now", (x, y) -> downloadAndInstall(fApk))
+                            .setNegativeButton("Later", null).show();
                 } else if (manual) {
-                    new AlertDialog.Builder(this).setMessage("أنت على آخر نسخة ✅").setPositiveButton("تمام", null).show();
+                    new AlertDialog.Builder(this).setMessage("You are up to date ✓").setPositiveButton("OK", null).show();
                 }
             });
         }, "update").start();
@@ -707,7 +761,7 @@ public class MainActivity extends Activity {
 
     void downloadAndInstall(final String url) {
         final ProgressBar pb = new ProgressBar(this);
-        final AlertDialog d = new AlertDialog.Builder(this).setTitle("بينزّل التحديث...").setView(pb).setCancelable(false).create();
+        final AlertDialog d = new AlertDialog.Builder(this).setTitle("Downloading update...").setView(pb).setCancelable(false).create();
         d.show();
         new Thread(() -> {
             boolean ok = false;
@@ -734,12 +788,12 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 d.dismiss();
                 if (!fok) {
-                    new AlertDialog.Builder(this).setMessage("التنزيل فشل. جرّب تاني.").setPositiveButton("تمام", null).show();
+                    new AlertDialog.Builder(this).setMessage("Download failed. Try again.").setPositiveButton("OK", null).show();
                     return;
                 }
                 try {
                     if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-                        Toast.makeText(this, "فعّل «السماح بتثبيت التطبيقات» للتطبيق ده وارجع", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "Allow \"Install unknown apps\" for this app, then come back", Toast.LENGTH_LONG).show();
                         startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
                         return;
                     }
@@ -748,7 +802,7 @@ public class MainActivity extends Activity {
                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
                 } catch (Exception e) {
-                    new AlertDialog.Builder(this).setMessage("مش قادر يفتح التثبيت: " + e.getMessage()).setPositiveButton("تمام", null).show();
+                    new AlertDialog.Builder(this).setMessage("Could not open the installer: " + e.getMessage()).setPositiveButton("OK", null).show();
                 }
             });
         }, "download").start();
