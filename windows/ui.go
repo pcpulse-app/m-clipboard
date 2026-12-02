@@ -510,7 +510,7 @@ func runUI() {
 											l.MaxLines = 4
 											return l.Layout(gtx)
 										}),
-										layout.Rigid(small(meta, colDim)),
+										layout.Rigid(small(meta, colRed)),
 									)
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
