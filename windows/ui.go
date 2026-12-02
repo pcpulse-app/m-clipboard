@@ -186,7 +186,7 @@ func runUI() {
 		var ops op.Ops
 		var editor widget.Editor
 		editor.Submit = false
-		var sendBtn, pasteBtn, clearBtn, updBtn, _ widget.Clickable
+		var sendBtn, pasteBtn, clearBtn, updBtn, applyBtn widget.Clickable
 		var list widget.List
 		list.Axis = layout.Vertical
 		trustBtns := map[string]*widget.Clickable{}
@@ -197,6 +197,12 @@ func runUI() {
 		statusAt := time.Time{}
 		setStatus := func(s string) { status = s; statusAt = time.Now() }
 
+		checkUpdateAsync()
+		go func() {
+			for range time.Tick(6 * time.Hour) {
+				checkUpdateAsync()
+			}
+		}()
 		go func() {
 			for range time.Tick(1500 * time.Millisecond) {
 				w.Invalidate()
@@ -235,6 +241,9 @@ func runUI() {
 					cfg.History = []Clip{}
 					mu.Unlock()
 					saveConfig()
+				}
+				if applyBtn.Clicked(gtx) {
+					applyUpdateAsync()
 				}
 				if updBtn.Clicked(gtx) {
 					checkUpdateAsync()
@@ -314,18 +323,23 @@ func runUI() {
 
 				updateState.Lock()
 				updMsg := ""
-				if updateState.Checking {
+				updLatest := updateState.Latest
+				applying := updateState.Applying
+				if updateState.Err != "" {
+					updMsg = updateState.Err
+				} else if updateState.Checking {
 					updMsg = "بيدوّر..."
 				} else if updateState.Done {
 					if updateState.Latest == "" {
 						updMsg = "مش قادر يوصل للإنترنت"
-					} else if updateState.Latest != Version {
-						updMsg = "في تحديث v" + updateState.Latest + ": " + updateState.URL
+					} else if verNewer(updateState.Latest, Version) {
+						updMsg = "في تحديث v" + updateState.Latest
 					} else {
 						updMsg = "أنت على آخر نسخة ✅"
 					}
 				}
 				updateState.Unlock()
+				hasUpd := updateAvailable()
 				if status != "" && time.Since(statusAt) > 3*time.Second {
 					status = ""
 				}
@@ -349,6 +363,21 @@ func runUI() {
 						return t.Layout(gtx)
 					})
 				})
+				if hasUpd {
+					items = append(items, func(gtx layout.Context) layout.Dimensions {
+						return card(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+								layout.Flexed(1, small("في تحديث جديد v"+updLatest, colTxt)),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									if applying {
+										return small("بينزّل ويتثبّت...", colGrn)(gtx)
+									}
+									return pillBtn(gtx, th, &applyBtn, "حدّث الآن")
+								}),
+							)
+						})
+					})
+				}
 				items = append(items, func(gtx layout.Context) layout.Dimensions {
 					return card(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
