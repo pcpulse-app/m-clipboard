@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.2.0";
+    static final String VERSION = "1.2.1";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
