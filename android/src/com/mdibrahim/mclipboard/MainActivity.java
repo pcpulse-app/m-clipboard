@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
     static final int CLIP_PORT = 47831;
     static final int DISC_PORT = 47832;
     static final String MAGIC = "mclip1";
-    static final String VERSION = "1.4.2";
+    static final String VERSION = "1.5.0";
     static final int MAX_HISTORY = 100;
     static final int MAX_CLIP = 512 * 1024;
     static final int RED = Color.rgb(230, 57, 70);
@@ -218,6 +218,33 @@ public class MainActivity extends Activity {
         sendRow.addView(paste, lp1);
         sendRow.addView(send, lp1);
         sendCard.addView(sendRow);
+
+        // quick settings tile
+        LinearLayout tileCard = new LinearLayout(this);
+        tileCard.setOrientation(LinearLayout.VERTICAL);
+        tileCard.setBackground(cardBg());
+        tileCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        body.addView(tileCard, margins(0, 0, 0, dp(12)));
+
+        TextView tileTitle = new TextView(this);
+        tileTitle.setText("Quick tile");
+        tileTitle.setTextColor(Color.WHITE);
+        tileTitle.setTextSize(14);
+        tileTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tileCard.addView(tileTitle);
+
+        TextView tileDesc = new TextView(this);
+        tileDesc.setText("Copy anything, pull down the notification shade, tap M Clipboard. It goes to your PC without opening the app.");
+        tileDesc.setTextColor(DIM);
+        tileDesc.setTextSize(12);
+        tileDesc.setPadding(0, dp(6), 0, 0);
+        tileCard.addView(tileDesc);
+
+        Button addTile = actionButton("Add tile to Quick Settings");
+        addTile.setOnClickListener(v -> requestTile());
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.setMargins(0, dp(10), 0, 0);
+        tileCard.addView(addTile, tlp);
 
         // devices
         TextView devLabel = sectionLabel("Devices on network");
@@ -570,6 +597,7 @@ public class MainActivity extends Activity {
                         p.lastSeen = System.currentTimeMillis();
                         p.trusted = trusted.has(id);
                     }
+                    Sender.cachePeer(prefs, p.id, p.name, p.addr, p.port);
                     final boolean isNew = p.lastSeen - System.currentTimeMillis() < 100;
                     if (isNew) ui.post(this::refreshUI);
                 } catch (Exception ignored) {}
@@ -710,6 +738,29 @@ public class MainActivity extends Activity {
             if (p != q) return p > q;
         }
         return false;
+    }
+
+    void requestTile() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                android.app.StatusBarManager sbm = getSystemService(android.app.StatusBarManager.class);
+                if (sbm == null) { toast("Open the shade, tap the pencil, drag M Clipboard in"); return; }
+                sbm.requestAddTileService(
+                        new android.content.ComponentName(this, ClipTileService.class),
+                        "M Clipboard",
+                        android.graphics.drawable.Icon.createWithResource(this, R.drawable.tile_icon),
+                        getMainExecutor(),
+                        (result) -> {
+                            boolean added = result == android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
+                                    || result == android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED;
+                            toast(added ? "Tile added \u2713" : "Tile not added. You can add it from the shade's edit screen.");
+                        });
+            } catch (Exception e) {
+                toast("Open the shade, tap the pencil, drag M Clipboard in");
+            }
+        } else {
+            toast("Open the shade, tap the pencil, drag M Clipboard in");
+        }
     }
 
     void checkUpdate() { doCheck(true); }
